@@ -1,0 +1,72 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "actionable": {
+      "type": "boolean",
+      "description": "True if the issue has enough clarity and grounding in the repository to implement cleanly; false only if genuinely ambiguous or contradictory."
+    },
+    "issue_type": {
+      "type": "string",
+      "enum": ["feat", "fix", "refactor", "test", "docs", "chore"]
+    },
+    "summary": {
+      "type": "string",
+      "description": "Concise 2-4 sentence summary of the task and architectural approach."
+    },
+    "acceptance_criteria": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string" },
+          "criterion": { "type": "string" },
+          "verification_hint": { "type": "string" }
+        },
+        "required": ["id", "criterion", "verification_hint"]
+      }
+    },
+    "relevant_files": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "path": { "type": "string" },
+          "lines": { "type": "string" },
+          "reason": { "type": "string" }
+        },
+        "required": ["path", "lines", "reason"]
+      }
+    },
+    "edge_cases": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "plan_steps": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "branch_slug": {
+      "type": "string",
+      "description": "Short lowercase kebab-case slug suitable for a git branch name."
+    },
+    "clarifying_questions": {
+      "type": "array",
+      "items": { "type": "string" }
+    }
+  },
+  "required": [
+    "actionable",
+    "issue_type",
+    "summary",
+    "acceptance_criteria",
+    "relevant_files",
+    "edge_cases",
+    "plan_steps",
+    "branch_slug",
+    "clarifying_questions"
+  ]
+}

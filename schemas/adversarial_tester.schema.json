@@ -1,0 +1,69 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "status": {
+      "type": "string",
+      "enum": ["PASS", "DEFECTS_FOUND"]
+    },
+    "summary": {
+      "type": "string"
+    },
+    "baseline_command": {
+      "type": "string"
+    },
+    "baseline_passed": {
+      "type": "boolean"
+    },
+    "probes_run": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "name": { "type": "string" },
+          "target": { "type": "string" },
+          "result": {
+            "type": "string",
+            "enum": ["PASS", "FAIL"]
+          },
+          "details": { "type": "string" }
+        },
+        "required": ["name", "target", "result", "details"]
+      }
+    },
+    "confirmed_defects": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "severity": {
+            "type": "string",
+            "enum": ["CRITICAL", "HIGH", "MEDIUM", "LOW"]
+          },
+          "title": { "type": "string" },
+          "file": { "type": "string" },
+          "reproduction": { "type": "string" },
+          "expected": { "type": "string" },
+          "actual": { "type": "string" }
+        },
+        "required": ["severity", "title", "file", "reproduction", "expected", "actual"]
+      }
+    },
+    "coverage_gaps": {
+      "type": "array",
+      "items": { "type": "string" }
+    }
+  },
+  "required": [
+    "status",
+    "summary",
+    "baseline_command",
+    "baseline_passed",
+    "probes_run",
+    "confirmed_defects",
+    "coverage_gaps"
+  ]
+}

@@ -1,0 +1,83 @@
+[global]
+# GitHub ETag conditional polling interval (304 Not Modified costs 0 API quota).
+poll_interval_s = 15
+max_concurrent_jobs = 3
+max_fix_rounds = 3
+state_dir = "~/.local/state/gh-agent-orch"
+# Tiny docs/tests-only diffs at or below this line count use qa_verifier.fast_model.
+tiny_qa_diff_lines = 40
+
+# ---------------------------------------------------------------------------
+# Role Roster — swap `runner`, `provider`, `model`, and `effort` freely.
+# Supported runners:
+#   - "prime-agent"  (supports local OpenAI-compatible endpoints & cloud APIs)
+#   - "agy"          (supports custom agents, JSON schema output, orchestrators)
+# Tip: Use a DIFFERENT model family for `reviewer` than `coder` to catch more bugs.
+# ---------------------------------------------------------------------------
+
+[roles.explorer]
+runner = "prime-agent"
+provider = "local"
+model = "local"
+effort = "max"
+timeout_s = 900
+prompt = "prompts/explorer.md"
+schema = "schemas/explorer.schema.json"
+
+[roles.coder]
+runner = "agy"
+model = "gemini-pro-orchestrator-neon"
+agent = "gh-coder"
+mode = "accept-edits"
+skip_permissions = true
+timeout_s = 600
+prompt = "prompts/coder.md"
+
+[roles.reviewer]
+runner = "prime-agent"
+provider = "anthropic"
+model = "claude-opus-5-6"
+effort = "high"
+timeout_s = 900
+prompt = "prompts/reviewer.md"
+schema = "schemas/reviewer.schema.json"
+
+[roles.adversarial_tester]
+runner = "prime-agent"
+provider = "local"
+model = "local"
+effort = "max"
+timeout_s = 900
+prompt = "prompts/adversarial_tester.md"
+schema = "schemas/adversarial_tester.schema.json"
+
+[roles.qa_verifier]
+runner = "agy"
+model = "gemini-4-neon-xhigh"
+fast_model = "gemini-helium-xhigh"
+agent = "gh-qa-verifier"
+mode = "plan"
+sandbox = true
+timeout_s = 900
+prompt = "prompts/qa_verifier.md"
+schema = "schemas/qa_verifier.schema.json"
+
+# ---------------------------------------------------------------------------
+# Managed Repositories — copy this block for each repo you want to automate.
+# Then run:
+#   gh-agent-orch init-labels --repo owner/example-repo
+#   gh-agent-orch init-agents-md --repo owner/example-repo --pr
+#   systemctl --user restart gh-agent-orch.service
+# ---------------------------------------------------------------------------
+
+[[repos]]
+name = "owner/example-repo"
+local_path = "/path/to/example-repo"
+default_branch = "main"
+test_command = "pytest -q"
+# Optional gitignored directories to symlink into isolated worktrees (unlinked safely before teardown).
+worktree_symlinks = []
+# Files protected from autonomous modification unless the PR carries `allow-meta-change`.
+protected_globs = [".github/workflows/**", ".gh-agent.toml", "AGENTS.md"]
+auto_merge = true
+sync_local_checkout = true
