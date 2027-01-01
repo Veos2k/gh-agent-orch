@@ -15,8 +15,8 @@ description: >-
 
 - **CLI wrapper**: `~/.local/bin/gh-agent-orch` (points to the cloned `gh-agent-orch` repo directory)
 - **Config (gitignored, machine-local)**: `<repo_dir>/config.toml` (copied from `config.example.toml`)
-- **Templates, prompts, schemas**: `<repo_dir>/templates/AGENTS.md`, `<repo_dir>/prompts/`, `<repo_dir>/schemas/`
-- **Custom `agy` agents** (symlinked by `./install.sh`): `~/.gemini/config/agents/gh-coder.md`, `~/.gemini/config/agents/gh-qa-verifier.md`
+- **Templates, prompts, schemas**: `<repo_dir>/templates/{AGENTS.md,DESIGN_RUBRIC.md}`, `<repo_dir>/prompts/`, `<repo_dir>/schemas/`
+- **Custom `agy` agents** (symlinked by `./install.sh`): `~/.gemini/config/agents/{gh-coder,gh-qa-verifier,gh-visual-critic}.md`
 - **systemd user unit** (Linux): `~/.config/systemd/user/gh-agent-orch.service`
 - **State DB, worktrees, logs, socket**: `~/.local/state/gh-agent-orch/`
 
@@ -25,12 +25,13 @@ description: >-
 1. **Stage 0 — Explorer** (`roles.explorer`, read-only): Explores the repo for `agent:todo` issues, writes grounded Acceptance Criteria (`AC1`, `AC2`, ...), file/line map, edge cases, and TDD plan.
 2. **Stage 1 — Coder / Fixer** (`roles.coder`, isolated branch worktree): Implements the issue or fixes CI/review/QA findings, runs `test_command`, and commits cleanly.
 3. **Stage 2 — Local CI** (deterministic): Protected-path audit (`.github/workflows/**`, `.gh-agent.toml`, `AGENTS.md`), `py_compile`, and repo `test_command`.
-4. **Stage 3 — Code Reviewer** (`roles.reviewer`, parallel with 4A, read-only): Proof-based, zero-nitpick review returning strict JSON (`APPROVE` | `REQUEST_CHANGES`).
+4. **Stage 3 — Code Reviewer** (`roles.reviewer`, parallel with 4A, read-only): Proof-based, zero-nitpick review enforcing ACs and `QUALITY_BAR.md`/`DESIGN_RUBRIC.md` (`APPROVE` | `ACCEPT_WITH_FOLLOWUPS` | `REQUEST_CHANGES` | `REJECT`).
 5. **Stage 4A — Adversarial Tester** (`roles.adversarial_tester`, parallel with 3, disposable worktree): Writes and runs temporary `/tmp` probes & fuzz tests.
-6. **Stage 4B — QA Verifier** (`roles.qa_verifier`, read-only): Builds AC traceability matrix and adjudicates non-`CRITICAL` adversarial findings (`PASS` | `FAIL` | `BLOCKED`).
-7. **Stage 5 — Free Local Merge Queue** (deterministic): Merges latest `origin/<default_branch>`, re-runs `test_command`, runs `gh pr merge --squash --delete-branch`, and fast-forwards the clean local checkout.
+6. **Stage 4B — QA Verifier** (`roles.qa_verifier`, read-only): Builds AC traceability matrix and adjudicates non-`CRITICAL` adversarial findings (`PASS` | `ACCEPT_WITH_FOLLOWUPS` | `FAIL` | `REJECT` | `BLOCKED`).
+7. **Stage 4C — Visual & Usability Critic** (`roles.visual_critic`, opt-in when `[repos.visual] enabled = true` and diff matches `trigger_globs`): Runs zero-dependency headless Chrome CDP DOM/layout audits, captures `before`/`after` PNG screenshots, and invokes the multimodal Vision Critic (`PASS` | `ACCEPT_WITH_FOLLOWUPS` | `REQUEST_CHANGES` | `REJECT`).
+8. **Stage 5 — Free Local Merge Queue** (deterministic): Merges latest `origin/<default_branch>`, re-runs `test_command`, runs `gh pr merge --squash --delete-branch`, creates deduplicated `backlog` issues for any `ACCEPT_WITH_FOLLOWUPS` items, and fast-forwards the clean local checkout.
 
-Only `REQUEST_CHANGES` from `reviewer`, `CRITICAL` defects from `adversarial_tester`, or failed baseline tests short-circuit back to `coder` before `qa_verifier`.
+`REJECT` closes the PR immediately with `stage:rejected` (no wasted coder fix rounds). Only `REQUEST_CHANGES` from `reviewer`, `CRITICAL` defects from `adversarial_tester`, or failed baseline tests short-circuit back to `coder` before `qa_verifier`.
 
 ---
 
@@ -50,9 +51,17 @@ Only `REQUEST_CHANGES` from `reviewer`, `CRITICAL` defects from `adversarial_tes
    default_branch = "main"
    test_command = "pytest -q"
    worktree_symlinks = []
-   protected_globs = [".github/workflows/**", ".gh-agent.toml", "AGENTS.md"]
+   protected_globs = [".github/workflows/**", ".gh-agent.toml", "AGENTS.md", "QUALITY_BAR.md", "DESIGN_RUBRIC.md"]
    auto_merge = true
    sync_local_checkout = true
+
+   # Optional for UI-bearing repos (requires Chrome/Chromium on PATH):
+   # [repos.visual]
+   # enabled = true
+   # serve_command = "python3 -m http.server {port} --directory dist"
+   # routes = ["/"]
+   # viewports = [[1280, 800], [390, 844]]
+   # compare_base = true
    ```
 4. **Initialize workflow labels**:
    ```bash
@@ -100,7 +109,8 @@ journalctl --user -u gh-agent-orch.service -f
 - `agent:todo`: Triggers Issue → PR automation (removed when claimed).
 - `agent:ignore`: Excludes an issue or PR from the pipeline.
 - `allow-meta-change`: Authorizes edits to `protected_globs` or test deletions.
-- `stage:*`: Managed automatically (`in-progress`, `needs-info`, `pr-open`, `needs-review`, `changes-requested`, `needs-qa`, `ready-to-merge`, `blocked`). To retry a `stage:blocked` PR after fixing an external cause, remove `stage:blocked` and reset its row in `~/.local/state/gh-agent-orch/state.db`.
+- `stage:*`: Managed automatically (`in-progress`, `needs-info`, `pr-open`, `needs-review`, `changes-requested`, `needs-qa`, `ready-to-merge`, `rejected`, `blocked`). To retry a `stage:blocked` PR after fixing an external cause, remove `stage:blocked` and reset its row in `~/.local/state/gh-agent-orch/state.db`.
+- `backlog`: Follow-up issue created automatically from `ACCEPT_WITH_FOLLOWUPS` verdicts after merge.
 
 ## Updating `gh-agent-orch` Itself
 

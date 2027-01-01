@@ -10,10 +10,11 @@ import unittest
 from unittest.mock import patch
 
 from gh_agent_orch.agents_md import END_MARKER, START_MARKER, render_agents_md, upsert_agents_md
-from gh_agent_orch.config import AppConfig, GlobalConfig, RepoConfig, RoleConfig, load_config
+from gh_agent_orch.config import AppConfig, GlobalConfig, RepoConfig, RoleConfig, VisualConfig, load_config
 from gh_agent_orch.db import StateDB
 from gh_agent_orch.github import GitHubClient, parse_http_response
-from gh_agent_orch.pipeline import Orchestrator, _diff_stats_and_tiny_docs_tests
+from gh_agent_orch.pipeline import Orchestrator, _diff_stats_and_tiny_docs_tests, _load_quality_rubrics
+from gh_agent_orch.visual_probe import VisualCapture, VisualProbeReport
 from gh_agent_orch.runners import (
     RunnerResult,
     extract_json_object,
@@ -35,6 +36,54 @@ class TestConfigAndDB(unittest.TestCase):
         self.assertEqual(cfg.repos[0].name, "owner/example-repo")
         self.assertEqual(cfg.repos[0].default_branch, "main")
         self.assertIn("AGENTS.md", cfg.repos[0].protected_globs)
+        self.assertIn("QUALITY_BAR.md", cfg.repos[0].protected_globs)
+        self.assertIn("DESIGN_RUBRIC.md", cfg.repos[0].protected_globs)
+        self.assertIn("visual_critic", cfg.roles)
+
+    def test_db_migration_adds_visual_columns(self) -> None:
+        import sqlite3
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "legacy.db"
+            conn = sqlite3.connect(str(db_path))
+            conn.execute(
+                """
+                CREATE TABLE prs (
+                    repo TEXT NOT NULL, number INTEGER NOT NULL, head_sha TEXT NOT NULL,
+                    branch TEXT, issue_number INTEGER, fix_round INTEGER NOT NULL DEFAULT 0,
+                    ci_status TEXT, review_status TEXT, review_json TEXT,
+                    adv_status TEXT, adv_json TEXT, qa_status TEXT, qa_json TEXT,
+                    merge_status TEXT, state TEXT NOT NULL DEFAULT 'open',
+                    last_error TEXT, updated_at REAL NOT NULL,
+                    PRIMARY KEY (repo, number)
+                )
+                """
+            )
+            conn.commit()
+            conn.close()
+            db = StateDB(db_path)
+            try:
+                db.ensure_pr_for_sha("o/r", 1, "sha1")
+                db.update_pr("o/r", 1, visual_status="PASS", visual_json={"verdict": "PASS"})
+                row = db.get_pr("o/r", 1)
+                assert row is not None
+                self.assertEqual(row["visual_status"], "PASS")
+                moved = db.ensure_pr_for_sha("o/r", 1, "sha2")
+                self.assertIsNone(moved["visual_status"])
+                self.assertIsNone(moved["visual_json"])
+            finally:
+                db.close()
+
+    def test_load_quality_rubrics(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.assertEqual(_load_quality_rubrics(root), "")
+            (root / "QUALITY_BAR.md").write_text("Must have deterministic tests.", encoding="utf-8")
+            (root / "DESIGN_RUBRIC.md").write_text("No horizontal overflow.", encoding="utf-8")
+            combined = _load_quality_rubrics(root)
+            self.assertIn("QUALITY_BAR.md", combined)
+            self.assertIn("Must have deterministic tests.", combined)
+            self.assertIn("DESIGN_RUBRIC.md", combined)
+            self.assertIn("No horizontal overflow.", combined)
 
     def test_upsert_agents_md_create_update_append(self) -> None:
         base_dir = Path(__file__).resolve().parent.parent
@@ -44,6 +93,7 @@ class TestConfigAndDB(unittest.TestCase):
         self.assertIn(END_MARKER, block)
         self.assertIn("pytest -q", block)
         self.assertIn("`main`", block)
+        self.assertIn("stage:rejected", block)
 
         with tempfile.TemporaryDirectory() as tmp:
             tdir = Path(tmp)
@@ -302,6 +352,8 @@ class _FakeGH:
         self.comments: list[tuple[str, int, str]] = []
         self.statuses: list[tuple[str, str, str]] = []
         self.labels_history: list[tuple[int, list[str] | None, list[str] | None]] = []
+        self.created_issues: list[tuple[str, str, list[str]]] = []
+        self.closed_prs: list[tuple[int, str | None]] = []
         self.merged = False
 
     def get_pr(self, repo: str, num: int) -> dict:
@@ -326,6 +378,14 @@ class _FakeGH:
         self.merged = True
         self.pr_state["state"] = "MERGED"
         return "ok"
+
+    def close_pr(self, repo: str, num: int, *, comment: str | None = None) -> None:
+        self.pr_state["state"] = "CLOSED"
+        self.closed_prs.append((num, comment))
+
+    def create_issue(self, repo: str, title: str, body: str, labels: list[str]) -> dict:
+        self.created_issues.append((title, body, list(labels)))
+        return {"number": 100 + len(self.created_issues), "url": f"https://github.com/{repo}/issues/{100 + len(self.created_issues)}"}
 
 
 class _FakeWTM:
@@ -580,6 +640,293 @@ class TestPipelineTransitions(unittest.TestCase):
             self.assertNotIn("coder", called_roles)
             self.assertTrue(gh.merged)
             orch.shutdown()
+            db.close()
+
+    def test_reviewer_reject_closes_pr_without_fix_round(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_p = Path(tmp)
+            cfg = self._make_cfg(tmp_p)
+            db = StateDB(cfg.globals.state_dir / "state.db")
+            pr = {
+                "number": 5,
+                "title": "Unrequested rewrite",
+                "body": "",
+                "state": "OPEN",
+                "isDraft": False,
+                "headRefName": "feat/rewrite",
+                "headRefOid": "sha-rw",
+                "labels": [],
+                "files": [{"path": "app.py"}],
+            }
+            gh = _FakeGH(pr)
+            wtm = _FakeWTM(tmp_p)
+            orch = Orchestrator(cfg, db=db, gh=gh, worktrees=wtm)
+            called_roles: list[str] = []
+
+            def fake_run_role(role_name: str, **kwargs) -> RunnerResult:
+                called_roles.append(role_name)
+                if role_name == "reviewer":
+                    return RunnerResult(
+                        True, "", {
+                            "verdict": "REJECT",
+                            "risk_level": "high",
+                            "summary": "Mixes unrelated rewrite with bug fix.",
+                            "reject_reason": "SPLIT_REQUIRED: split formatting rewrite from bug fix",
+                            "blocking_issues": [],
+                            "follow_up_issues": [],
+                            "non_blocking_notes": [],
+                        }, {}, 1.0, tmp_p / "r.log"
+                    )
+                if role_name == "adversarial_tester":
+                    return RunnerResult(
+                        True, "", {
+                            "status": "PASS",
+                            "summary": "ok",
+                            "baseline_command": "",
+                            "baseline_passed": True,
+                            "probes_run": [],
+                            "confirmed_defects": [],
+                            "coverage_gaps": [],
+                        }, {}, 1.0, tmp_p / "a.log"
+                    )
+                raise AssertionError(f"Unexpected role {role_name}")
+
+            with patch("gh_agent_orch.pipeline._run_deterministic_ci", return_value=(True, "OK")), patch(
+                "gh_agent_orch.pipeline.check_protected_paths", return_value=[]
+            ), patch.object(orch, "_run_role", side_effect=fake_run_role):
+                orch.process_pr(cfg.repos[0], 5)
+
+            self.assertFalse(gh.merged)
+            self.assertEqual(len(gh.closed_prs), 1)
+            self.assertIn("SPLIT_REQUIRED", gh.closed_prs[0][1] or "")
+            self.assertNotIn("coder", called_roles)
+            self.assertTrue(any(add == ["stage:rejected"] for _, add, _ in gh.labels_history))
+            row = db.get_pr("o/r", 5)
+            assert row is not None
+            self.assertEqual(row["state"], "rejected")
+            orch.shutdown()
+            db.close()
+
+    def test_accept_with_followups_merges_and_creates_backlog_issues(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_p = Path(tmp)
+            cfg = self._make_cfg(tmp_p)
+            db = StateDB(cfg.globals.state_dir / "state.db")
+            pr = {
+                "number": 6,
+                "title": "Add helper",
+                "body": "Closes #1",
+                "state": "OPEN",
+                "isDraft": False,
+                "headRefName": "feat/helper",
+                "headRefOid": "sha-h",
+                "labels": [],
+                "files": [{"path": "app.py"}],
+            }
+            gh = _FakeGH(pr)
+            wtm = _FakeWTM(tmp_p)
+            orch = Orchestrator(cfg, db=db, gh=gh, worktrees=wtm)
+
+            def fake_run_role(role_name: str, **kwargs) -> RunnerResult:
+                if role_name == "reviewer":
+                    return RunnerResult(
+                        True, "", {
+                            "verdict": "ACCEPT_WITH_FOLLOWUPS",
+                            "risk_level": "low",
+                            "summary": "Good, minor follow-up.",
+                            "blocking_issues": [],
+                            "follow_up_issues": [
+                                {"title": "Extract duplicate parser", "body": "Reuse parse_x()", "severity": "LOW"}
+                            ],
+                            "non_blocking_notes": [],
+                        }, {}, 1.0, tmp_p / "r.log"
+                    )
+                if role_name == "adversarial_tester":
+                    return RunnerResult(
+                        True, "", {
+                            "status": "PASS",
+                            "summary": "ok",
+                            "baseline_command": "",
+                            "baseline_passed": True,
+                            "probes_run": [],
+                            "confirmed_defects": [],
+                            "coverage_gaps": [],
+                        }, {}, 1.0, tmp_p / "a.log"
+                    )
+                if role_name == "qa_verifier":
+                    return RunnerResult(
+                        True, "", {
+                            "verdict": "ACCEPT_WITH_FOLLOWUPS",
+                            "risk_level": "low",
+                            "summary": "Verified with one duplicate note.",
+                            "ac_matrix": [{"id": "AC1", "criterion": "works", "status": "PASS", "evidence": "test"}],
+                            "required_fixes": [],
+                            "follow_up_issues": [
+                                {"title": "Extract duplicate parser", "body": "Dup", "severity": "LOW"},
+                                {"title": "Add property test", "body": "Optional fuzz", "severity": "LOW"},
+                            ],
+                            "notes": [],
+                        }, {}, 1.0, tmp_p / "q.log"
+                    )
+                raise AssertionError(role_name)
+
+            with patch("gh_agent_orch.pipeline._run_deterministic_ci", return_value=(True, "OK")), patch(
+                "gh_agent_orch.pipeline.check_protected_paths", return_value=[]
+            ), patch.object(orch, "_run_role", side_effect=fake_run_role):
+                orch.process_pr(cfg.repos[0], 6)
+
+            self.assertTrue(gh.merged)
+            # Deduplicated across reviewer + qa_verifier -> 2 unique issues labeled backlog
+            self.assertEqual([t for t, _, _ in gh.created_issues], ["Extract duplicate parser", "Add property test"])
+            self.assertTrue(all(lbls == ["backlog"] for _, _, lbls in gh.created_issues))
+            orch.shutdown()
+            db.close()
+
+    def test_visual_critic_skips_non_ui_and_blocks_then_passes_ui(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_p = Path(tmp)
+            cfg = AppConfig(
+                base_dir=tmp_p,
+                globals=GlobalConfig(state_dir=tmp_p / "state", max_fix_rounds=2),
+                roles={
+                    "explorer": RoleConfig("explorer", "prime-agent", "local", effort="max"),
+                    "coder": RoleConfig("coder", "agy", "gemini-pro-orchestrator-neon"),
+                    "reviewer": RoleConfig("reviewer", "prime-agent", "claude-opus-5-6", effort="high"),
+                    "adversarial_tester": RoleConfig("adversarial_tester", "prime-agent", "local", effort="max"),
+                    "qa_verifier": RoleConfig("qa_verifier", "agy", "gemini-4-neon-xhigh"),
+                    "visual_critic": RoleConfig("visual_critic", "agy", "gemini-4-neon-xhigh"),
+                },
+                repos=[
+                    RepoConfig(
+                        "o/r",
+                        tmp_p,
+                        default_branch="master",
+                        visual=VisualConfig(enabled=True, compare_base=False),
+                    )
+                ],
+            )
+            db = StateDB(cfg.globals.state_dir / "state.db")
+
+            # Case 1: non-UI PR skips visual_critic
+            pr_py = {
+                "number": 7,
+                "title": "Backend tweak",
+                "body": "",
+                "state": "OPEN",
+                "isDraft": False,
+                "headRefName": "feat/py",
+                "headRefOid": "sha-py",
+                "labels": [],
+                "files": [{"path": "backend/util.py"}],
+            }
+            gh1 = _FakeGH(pr_py)
+            orch = Orchestrator(cfg, db=db, gh=gh1, worktrees=_FakeWTM(tmp_p))
+            seen1: list[str] = []
+
+            def run_non_ui(role_name: str, **kwargs) -> RunnerResult:
+                seen1.append(role_name)
+                if role_name == "reviewer":
+                    return RunnerResult(True, "", {"verdict": "APPROVE", "risk_level": "low", "summary": "ok", "blocking_issues": [], "follow_up_issues": [], "non_blocking_notes": []}, {}, 0.1, tmp_p / "r.log")
+                if role_name == "adversarial_tester":
+                    return RunnerResult(True, "", {"status": "PASS", "summary": "ok", "baseline_command": "", "baseline_passed": True, "probes_run": [], "confirmed_defects": [], "coverage_gaps": []}, {}, 0.1, tmp_p / "a.log")
+                if role_name == "qa_verifier":
+                    return RunnerResult(True, "", {"verdict": "PASS", "risk_level": "low", "summary": "ok", "ac_matrix": [], "required_fixes": [], "follow_up_issues": [], "notes": []}, {}, 0.1, tmp_p / "q.log")
+                raise AssertionError(f"Unexpected {role_name}")
+
+            with patch("gh_agent_orch.pipeline._run_deterministic_ci", return_value=(True, "OK")), patch(
+                "gh_agent_orch.pipeline.check_protected_paths", return_value=[]
+            ), patch.object(orch, "_run_role", side_effect=run_non_ui):
+                orch.process_pr(cfg.repos[0], 7)
+
+            self.assertTrue(gh1.merged)
+            self.assertNotIn("visual_critic", seen1)
+            row7 = db.get_pr("o/r", 7)
+            assert row7 is not None
+            self.assertEqual(row7["visual_status"], "SKIPPED")
+
+            # Case 2: UI PR triggers visual_critic -> REQUEST_CHANGES -> coder fix -> PASS -> merge
+            pr_ui = {
+                "number": 8,
+                "title": "Add toolbar",
+                "body": "",
+                "state": "OPEN",
+                "isDraft": False,
+                "headRefName": "feat/ui",
+                "headRefOid": "sha-ui-1",
+                "labels": [],
+                "files": [{"path": "web/index.html"}],
+            }
+            gh2 = _FakeGH(pr_ui)
+            orch2 = Orchestrator(cfg, db=db, gh=gh2, worktrees=_FakeWTM(tmp_p))
+            vis_calls = {"n": 0}
+            fake_png = tmp_p / "after.png"
+            fake_png.write_bytes(b"\x89PNG\r\n\x1a\n")
+            fake_report = VisualProbeReport(
+                ok=True,
+                browser_bin="fake-chrome",
+                captures=[VisualCapture("after", "/", "1280x800", str(fake_png), {"horizontal_overflow": None})],
+            )
+
+            def run_ui(role_name: str, **kwargs) -> RunnerResult:
+                if role_name == "reviewer":
+                    return RunnerResult(True, "", {"verdict": "APPROVE", "risk_level": "low", "summary": "ok", "blocking_issues": [], "follow_up_issues": [], "non_blocking_notes": []}, {}, 0.1, tmp_p / "r.log")
+                if role_name == "adversarial_tester":
+                    return RunnerResult(True, "", {"status": "PASS", "summary": "ok", "baseline_command": "", "baseline_passed": True, "probes_run": [], "confirmed_defects": [], "coverage_gaps": []}, {}, 0.1, tmp_p / "a.log")
+                if role_name == "qa_verifier":
+                    return RunnerResult(True, "", {"verdict": "PASS", "risk_level": "low", "summary": "ok", "ac_matrix": [], "required_fixes": [], "follow_up_issues": [], "notes": []}, {}, 0.1, tmp_p / "q.log")
+                if role_name == "visual_critic":
+                    vis_calls["n"] += 1
+                    self.assertTrue(kwargs.get("extra_dirs"))
+                    self.assertEqual(kwargs.get("attachments"), [fake_png])
+                    if vis_calls["n"] == 1:
+                        return RunnerResult(
+                            True, "", {
+                                "verdict": "REQUEST_CHANGES",
+                                "summary": "Buttons overlap",
+                                "issues": [
+                                    {
+                                        "severity": "HIGH",
+                                        "route": "/",
+                                        "viewport": "1280x800",
+                                        "category": "overlap",
+                                        "element": "#save",
+                                        "evidence": "overlaps #cancel",
+                                        "suggested_fix": "add gap: 8px",
+                                    }
+                                ],
+                                "follow_up_issues": [],
+                                "notes": [],
+                            }, {}, 0.5, tmp_p / "v.log"
+                        )
+                    return RunnerResult(
+                        True, "", {
+                            "verdict": "PASS",
+                            "summary": "Clean layout",
+                            "issues": [],
+                            "follow_up_issues": [],
+                            "notes": [],
+                        }, {}, 0.5, tmp_p / "v.log"
+                    )
+                if role_name == "coder":
+                    pr_ui["headRefOid"] = "sha-ui-2"
+                    return RunnerResult(True, "fixed ui", None, {}, 0.2, tmp_p / "c.log")
+                raise AssertionError(role_name)
+
+            with patch("gh_agent_orch.pipeline._run_deterministic_ci", return_value=(True, "OK")), patch(
+                "gh_agent_orch.pipeline.check_protected_paths", return_value=[]
+            ), patch(
+                "gh_agent_orch.pipeline.run_visual_probe", return_value=fake_report
+            ), patch.object(orch2, "_run_role", side_effect=run_ui):
+                orch2.process_pr(cfg.repos[0], 8)
+
+            self.assertTrue(gh2.merged)
+            self.assertEqual(vis_calls["n"], 2)
+            row8 = db.get_pr("o/r", 8)
+            assert row8 is not None
+            self.assertEqual(row8["visual_status"], "PASS")
+            self.assertEqual(row8["fix_round"], 1)
+            orch.shutdown()
+            orch2.shutdown()
             db.close()
 
 

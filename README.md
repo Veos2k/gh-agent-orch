@@ -13,7 +13,9 @@ GitHub Free does not provide server-side Rulesets or Branch Protection on privat
 - **ETag Conditional Polling**: Polls every `15s` with `If-None-Match` (`304 Not Modified` consumes **0** API quota), plus a local Unix socket (`poke.sock`) for instant `<1s` wakeups.
 - **Orchestrator-Enforced Merge Gate**: Worker agents never run `gh pr merge`. Only the orchestrator merges—strictly after exact-SHA verification of CI, Code Review, Adversarial Testing, QA Verification, and Protected-Path checks.
 - **Free Local Merge Queue**: Right before merging, the orchestrator merges the latest `origin/<default_branch>` in a temporary `git worktree`, re-runs `test_command`, squash-merges via `gh pr merge --squash --delete-branch`, and fast-forwards a clean local checkout.
-- **2-Tier QA Adjudication**: Parallel Code Review + Adversarial Testing run after CI. Only `REQUEST_CHANGES` from the Reviewer, `CRITICAL` crashes/failures from the Adversarial Tester, or failed baseline tests short-circuit directly back to the Coder; non-`CRITICAL` edge-case findings are adjudicated by the independent QA Verifier against the Acceptance Criteria and base-commit behavior.
+- **2-Tier QA Adjudication & Rich Verdicts**: Parallel Code Review + Adversarial Testing run after CI. Gates support `APPROVE`/`PASS`, `ACCEPT_WITH_FOLLOWUPS` (auto-files deduplicated `backlog` issues on merge), `REQUEST_CHANGES`/`FAIL` (routes back to Coder), and `REJECT` (immediately closes unmergeable or `SPLIT_REQUIRED` PRs with `stage:rejected` without wasting fix rounds). Non-`CRITICAL` adversarial findings are adjudicated by the independent QA Verifier against ACs, `QUALITY_BAR.md`, `DESIGN_RUBRIC.md`, and base-commit behavior.
+- **Zero-Dependency Visual & Usability Critic (Stage 4C, opt-in)**: For UI-bearing repos (`[repos.visual] enabled = true`), PRs matching `trigger_globs` launch headless Chrome/Chromium via raw stdlib CDP (no Playwright/npm required), run automated DOM/layout audits (horizontal overflow, broken images, overlapping interactive elements, clipped text, offscreen controls, misaligned toolbar siblings, console/page errors), capture `before`/`after` PNG screenshots, and feed them to a multimodal Vision Critic (`gh-visual-critic`).
+- **Protected Quality Rubrics**: `QUALITY_BAR.md` and `DESIGN_RUBRIC.md` are protected by default (`allow-meta-change` required to modify), preventing PRs from lowering their own bar.
 - **Cloud & Naive-Agent Safe**: `gh-agent-orch init-agents-md --repo <owner/repo> --pr` commits a marker-delimited `AGENTS.md` directly to GitHub (not local-only hooks), so freshly spawned local, remote, or cloud-hosted agents automatically know to work on a feature branch and open a PR.
 
 ---
@@ -44,11 +46,17 @@ Issue labeled `agent:todo`                Direct PR (from any human, local, or c
                          [4B. Independent QA Verifier]
                          (read-only, AC traceability matrix,
                           adjudicates non-CRITICAL findings)
-                                   │ (FAIL -> Fixer, BLOCKED -> stage:blocked)
+                                   │ (FAIL -> Fixer, REJECT -> close, BLOCKED -> stage:blocked)
+                                   ▼
+                         [4C. Visual & Usability Critic]  (opt-in for UI repos)
+                         (headless Chrome CDP DOM audit + before/after PNGs
+                          -> multimodal Vision Critic)
+                                   │ (REQUEST_CHANGES -> Fixer, REJECT -> close)
                                    ▼
                          [5. Free Local Merge Queue]
                          (merge latest default branch, re-run tests,
-                          squash-merge, delete branch, sync local checkout)
+                          squash-merge, delete branch, sync local checkout,
+                          file backlog follow-up issues)
 ```
 
 ---
@@ -90,6 +98,7 @@ Inspect what models exist on the host (`agy models` and/or `prime-agent model li
   - `coder` → `agy` orchestrator (`--agent gh-coder`, `mode = "accept-edits"`).
   - `reviewer` → different model family via `prime-agent` (`effort = "high"`, zero-nitpick cross-model review).
   - `qa_verifier` → `agy` (`--agent gh-qa-verifier`, `mode = "plan"`, `sandbox = true`, with optional `fast_model` for tiny docs/tests-only diffs).
+  - `visual_critic` *(optional, only runs when `[repos.visual] enabled = true`)* → `agy` (`--agent gh-visual-critic`, `mode = "plan"`, `sandbox = true`, multimodal screenshot inspection via `--add-dir`; also supports `prime-agent` via `@file` attachments).
 - **Single-runner mode**: Every role can be switched to `runner = "agy"` or `runner = "prime-agent"` purely via `config.toml`.
 - Add one `[[repos]]` block per managed repository:
   ```toml
@@ -99,9 +108,18 @@ Inspect what models exist on the host (`agy models` and/or `prime-agent model li
   default_branch = "main" # or "master"
   test_command = "pytest -q"
   worktree_symlinks = [] # optional gitignored dirs needed in worktrees (never deleted)
-  protected_globs = [".github/workflows/**", ".gh-agent.toml", "AGENTS.md"]
+  protected_globs = [".github/workflows/**", ".gh-agent.toml", "AGENTS.md", "QUALITY_BAR.md", "DESIGN_RUBRIC.md"]
   auto_merge = true
   sync_local_checkout = true
+
+  # Optional: enable Stage 4C Visual & Usability Critic for UI-bearing repos.
+  # [repos.visual]
+  # enabled = true
+  # trigger_globs = ["**/*.html", "**/*.css", "**/*.js", "**/*.jsx", "**/*.ts", "**/*.tsx", "templates/**", "static/**"]
+  # serve_command = "python3 -m http.server {port} --directory dist"  # omit for static root
+  # routes = ["/"]
+  # viewports = [[1280, 800], [390, 844]]
+  # compare_base = true
   ```
 
 ### 5. Onboard Each Target Repository
@@ -136,12 +154,12 @@ Once running, the `AGENTS.md` PR (or a small test issue created via `gh-agent-or
 | [`config.example.toml`](config.example.toml) | Portable template config (roles, timeouts, `[[repos]]`) |
 | [`install.sh`](install.sh) | Idempotent CLI, agent, skill symlink, and systemd installer |
 | [`skills/gh-agent-orch/SKILL.md`](skills/gh-agent-orch/SKILL.md) | `agy` skill for onboarding, operating, and debugging repos |
-| [`agents/`](agents/) | Custom `agy` agent definitions (`gh-coder.md`, `gh-qa-verifier.md`) |
-| [`prompts/`](prompts/) | Role system prompts (`explorer`, `coder`, `reviewer`, `adversarial_tester`, `qa_verifier`) |
+| [`agents/`](agents/) | Custom `agy` agent definitions (`gh-coder.md`, `gh-qa-verifier.md`, `gh-visual-critic.md`) |
+| [`prompts/`](prompts/) | Role system prompts (`explorer`, `coder`, `reviewer`, `adversarial_tester`, `qa_verifier`, `visual_critic`) |
 | [`schemas/`](schemas/) | Strict JSON schemas enforcing machine-readable verdicts |
-| [`templates/AGENTS.md`](templates/AGENTS.md) | Standard GitHub `AGENTS.md` template for managed repos |
-| [`gh_agent_orch/`](gh_agent_orch/) | Orchestrator package (`cli`, `daemon`, `pipeline`, `runners`, `worktree`, `github`, `db`, `agents_md`, `config`) |
-| [`tests/test_orchestrator.py`](tests/test_orchestrator.py) | Offline unit tests covering DB, ETag cache, parsers, retry, protected paths, symlink safety, `AGENTS.md` upsert, and 2-tier QA routing |
+| [`templates/`](templates/) | Standard GitHub `AGENTS.md` and `DESIGN_RUBRIC.md` templates for managed repos |
+| [`gh_agent_orch/`](gh_agent_orch/) | Orchestrator package (`cli`, `daemon`, `pipeline`, `runners`, `visual_probe`, `worktree`, `github`, `db`, `agents_md`, `config`) |
+| [`tests/`](tests/) | Offline unit tests (`test_orchestrator.py`) + live headless Chrome CDP integration test (`test_visual_probe.py`) |
 
 ---
 
@@ -184,7 +202,9 @@ gh-agent-orch run-once --repo owner/repo
 | `stage:changes-requested` | Fix round dispatched back to Coder |
 | `stage:needs-qa` | Waiting on Independent QA Verifier |
 | `stage:ready-to-merge` | All gates green; running local merge queue |
+| `stage:rejected` | PR closed automatically by Reviewer, QA Verifier, or Visual Critic |
 | `stage:blocked` | Retry cap hit or unrecoverable error; halted safely |
+| `backlog` | Follow-up issue opened automatically from `ACCEPT_WITH_FOLLOWUPS` |
 
 ---
 

@@ -25,16 +25,27 @@ def _git(cwd: Path, args: list[str], *, check: bool = True, timeout: int = 120) 
     )
 
 
-def _match_glob(path: str, pattern: str) -> bool:
-    """Match repo-relative path against glob patterns including '**'."""
+def match_glob(path: str, pattern: str) -> bool:
+    """Match repo-relative path against glob patterns including leading/trailing '**'."""
     norm_path = path.replace("\\", "/").lstrip("./")
     norm_pat = pattern.replace("\\", "/").lstrip("./")
     if fnmatch.fnmatch(norm_path, norm_pat):
         return True
+    if norm_pat.startswith("**/"):
+        sub_pat = norm_pat[3:]
+        if fnmatch.fnmatch(norm_path, sub_pat):
+            return True
+        parts = norm_path.split("/")
+        for i in range(1, len(parts)):
+            if fnmatch.fnmatch("/".join(parts[i:]), sub_pat):
+                return True
     if norm_pat.endswith("/**"):
         prefix = norm_pat[:-3].rstrip("/")
         return norm_path == prefix or norm_path.startswith(prefix + "/")
     return False
+
+
+_match_glob = match_glob
 
 
 def check_protected_paths(

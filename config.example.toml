@@ -62,6 +62,17 @@ timeout_s = 900
 prompt = "prompts/qa_verifier.md"
 schema = "schemas/qa_verifier.schema.json"
 
+# Optional Stage 4C multimodal critic (runs only on repos with [repos.visual] enabled = true).
+[roles.visual_critic]
+runner = "agy"
+model = "gemini-4-neon-xhigh"
+agent = "gh-visual-critic"
+mode = "plan"
+sandbox = true
+timeout_s = 600
+prompt = "prompts/visual_critic.md"
+schema = "schemas/visual_critic.schema.json"
+
 # ---------------------------------------------------------------------------
 # Managed Repositories — copy this block for each repo you want to automate.
 # Then run:
@@ -78,6 +89,19 @@ test_command = "pytest -q"
 # Optional gitignored directories to symlink into isolated worktrees (unlinked safely before teardown).
 worktree_symlinks = []
 # Files protected from autonomous modification unless the PR carries `allow-meta-change`.
-protected_globs = [".github/workflows/**", ".gh-agent.toml", "AGENTS.md"]
+protected_globs = [".github/workflows/**", ".gh-agent.toml", "AGENTS.md", "QUALITY_BAR.md", "DESIGN_RUBRIC.md"]
 auto_merge = true
 sync_local_checkout = true
+
+# Optional headless Chrome CDP + Vision Critic for UI-bearing repositories.
+# [repos.visual]
+# enabled = true
+# trigger_globs = ["**/*.html", "**/*.css", "**/*.scss", "**/*.js", "**/*.jsx", "**/*.ts", "**/*.tsx", "templates/**", "static/**"]
+# # Optional: command started inside the worktree (supports {port} placeholder). Omit to serve static files from repo root.
+# serve_command = "python3 -m http.server {port} --directory dist"
+# target_url = ""  # Optional: override URL (e.g. if serving externally)
+# ready_timeout_s = 30
+# routes = ["/"]
+# viewports = [[1280, 800], [390, 844]]
+# compare_base = true
+# browser_bin = ""  # Optional: auto-detects google-chrome / chromium

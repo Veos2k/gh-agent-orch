@@ -1,0 +1,73 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "verdict": {
+      "type": "string",
+      "enum": ["PASS", "ACCEPT_WITH_FOLLOWUPS", "REQUEST_CHANGES", "REJECT"]
+    },
+    "summary": {
+      "type": "string"
+    },
+    "reject_reason": {
+      "type": "string"
+    },
+    "issues": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "severity": {
+            "type": "string",
+            "enum": ["CRITICAL", "HIGH", "MEDIUM", "LOW"]
+          },
+          "route": { "type": "string" },
+          "viewport": { "type": "string" },
+          "category": {
+            "type": "string",
+            "enum": [
+              "alignment",
+              "overlap",
+              "overflow",
+              "clipping",
+              "contrast",
+              "broken_asset",
+              "hierarchy",
+              "usability",
+              "responsive",
+              "console_error",
+              "regression"
+            ]
+          },
+          "element": { "type": "string" },
+          "evidence": { "type": "string" },
+          "suggested_fix": { "type": "string" }
+        },
+        "required": ["severity", "route", "viewport", "category", "element", "evidence", "suggested_fix"]
+      }
+    },
+    "follow_up_issues": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "title": { "type": "string" },
+          "body": { "type": "string" },
+          "severity": {
+            "type": "string",
+            "enum": ["LOW", "MEDIUM"]
+          }
+        },
+        "required": ["title", "body", "severity"]
+      }
+    },
+    "notes": {
+      "type": "array",
+      "items": { "type": "string" }
+    }
+  },
+  "required": ["verdict", "summary", "issues", "follow_up_issues", "notes"]
+}

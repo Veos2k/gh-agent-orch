@@ -90,10 +90,11 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  {it['repo']}#{it['number']} state={it['state']} pr={it['pr_number']} branch={it['branch']} updated={_fmt_ts(it['updated_at'])}")
         print(f"=== PRS ({len(snap['prs'])}) ===")
         for pr in snap["prs"]:
+            vis_part = f" vis={pr['visual_status']}" if pr.get("visual_status") else ""
             print(
                 f"  {pr['repo']}#{pr['number']} sha={str(pr['head_sha'])[:10]} state={pr['state']} "
                 f"rounds={pr['fix_round']} ci={pr['ci_status']} rev={pr['review_status']} adv={pr['adv_status']} "
-                f"qa={pr['qa_status']} mq={pr['merge_status']} updated={_fmt_ts(pr['updated_at'])}"
+                f"qa={pr['qa_status']}{vis_part} mq={pr['merge_status']} updated={_fmt_ts(pr['updated_at'])}"
             )
         print(f"=== RECENT RUNS ({len(snap['runs'])}) ===")
         for r in snap["runs"][:15]:

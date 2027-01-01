@@ -221,6 +221,7 @@ def run_prime_agent(
     repo_slug: str,
     item_label: str,
     extra_system_prompt: str = "",
+    attachments: list[Path] | None = None,
 ) -> RunnerResult:
     prime_dir = ensure_prime_agent_dir(state_dir)
     log_path = _make_log_path(state_dir, repo_slug, item_label, role.name)
@@ -261,6 +262,8 @@ def run_prime_agent(
             cmd.extend(["--thinking", role.effort])
         if sys_parts:
             cmd.extend(["--append-system-prompt", "\n\n".join(sys_parts)])
+        for att in attachments or []:
+            cmd.append(f"@{Path(att).resolve()}")
         cmd.extend(["-p", prompt_text])
         proc = subprocess.run(
             cmd,
@@ -381,6 +384,7 @@ def run_agy(
     repo_slug: str,
     item_label: str,
     model_override: str | None = None,
+    extra_dirs: list[Path] | None = None,
 ) -> RunnerResult:
     log_path = _make_log_path(state_dir, repo_slug, item_label, role.name)
     model = model_override or role.model
@@ -423,6 +427,8 @@ def run_agy(
         cmd.append("--sandbox")
     if role.skip_permissions:
         cmd.append("--dangerously-skip-permissions")
+    for extra in extra_dirs or []:
+        cmd.extend(["--add-dir", str(Path(extra).resolve())])
     if schema_obj is not None and role.schema_path is not None:
         cmd.extend(["--json-schema", str(role.schema_path)])
 

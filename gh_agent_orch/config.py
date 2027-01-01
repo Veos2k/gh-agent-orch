@@ -37,6 +37,42 @@ class RoleConfig:
     fast_model: str | None = None
 
 
+DEFAULT_PROTECTED_GLOBS: tuple[str, ...] = (
+    ".github/workflows/**",
+    ".gh-agent.toml",
+    "AGENTS.md",
+    "QUALITY_BAR.md",
+    "DESIGN_RUBRIC.md",
+)
+
+
+@dataclass(frozen=True)
+class VisualConfig:
+    enabled: bool = False
+    trigger_globs: tuple[str, ...] = (
+        "**/*.html",
+        "**/*.css",
+        "**/*.scss",
+        "**/*.js",
+        "**/*.jsx",
+        "**/*.ts",
+        "**/*.tsx",
+        "**/*.vue",
+        "**/*.svelte",
+        "templates/**",
+        "static/**",
+        "web/**",
+        "ui/**",
+    )
+    serve_command: str = ""
+    target_url: str = ""
+    ready_timeout_s: int = 30
+    routes: tuple[str, ...] = ("/",)
+    viewports: tuple[tuple[int, int], ...] = ((1280, 800), (390, 844))
+    browser_bin: str = ""
+    compare_base: bool = True
+
+
 @dataclass(frozen=True)
 class RepoConfig:
     name: str  # "owner/repo"
@@ -44,9 +80,10 @@ class RepoConfig:
     default_branch: str = "main"
     test_command: str = ""
     worktree_symlinks: tuple[str, ...] = field(default_factory=tuple)
-    protected_globs: tuple[str, ...] = (".github/workflows/**", ".gh-agent.toml", "AGENTS.md")
+    protected_globs: tuple[str, ...] = DEFAULT_PROTECTED_GLOBS
     auto_merge: bool = True
     sync_local_checkout: bool = True
+    visual: VisualConfig = field(default_factory=VisualConfig)
 
     @property
     def slug(self) -> str:
@@ -107,6 +144,27 @@ def load_config(path: str | Path | None = None) -> AppConfig:
 
     repos: list[RepoConfig] = []
     for repo_raw in raw.get("repos", []):
+        v_raw = repo_raw.get("visual") or {}
+        raw_vps = v_raw.get("viewports")
+        if raw_vps:
+            viewports = tuple((int(vp[0]), int(vp[1])) for vp in raw_vps)
+        else:
+            viewports = VisualConfig.viewports
+        raw_routes = v_raw.get("routes")
+        routes = tuple(str(x) for x in raw_routes) if raw_routes else VisualConfig.routes
+        raw_triggers = v_raw.get("trigger_globs")
+        trigger_globs = tuple(str(x) for x in raw_triggers) if raw_triggers else VisualConfig.trigger_globs
+        visual_cfg = VisualConfig(
+            enabled=bool(v_raw.get("enabled", False)),
+            trigger_globs=trigger_globs,
+            serve_command=str(v_raw.get("serve_command", "")),
+            target_url=str(v_raw.get("target_url", "")),
+            ready_timeout_s=int(v_raw.get("ready_timeout_s", 30)),
+            routes=routes,
+            viewports=viewports,
+            browser_bin=str(v_raw.get("browser_bin", "")),
+            compare_base=bool(v_raw.get("compare_base", True)),
+        )
         repos.append(
             RepoConfig(
                 name=str(repo_raw["name"]),
@@ -115,11 +173,11 @@ def load_config(path: str | Path | None = None) -> AppConfig:
                 test_command=str(repo_raw.get("test_command", "")),
                 worktree_symlinks=tuple(str(x) for x in repo_raw.get("worktree_symlinks", [])),
                 protected_globs=tuple(
-                    str(x)
-                    for x in repo_raw.get("protected_globs", [".github/workflows/**", ".gh-agent.toml", "AGENTS.md"])
+                    str(x) for x in repo_raw.get("protected_globs", DEFAULT_PROTECTED_GLOBS)
                 ),
                 auto_merge=bool(repo_raw.get("auto_merge", True)),
                 sync_local_checkout=bool(repo_raw.get("sync_local_checkout", True)),
+                visual=visual_cfg,
             )
         )
 

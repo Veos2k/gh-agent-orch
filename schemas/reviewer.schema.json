@@ -5,7 +5,7 @@
   "properties": {
     "verdict": {
       "type": "string",
-      "enum": ["APPROVE", "REQUEST_CHANGES"]
+      "enum": ["APPROVE", "ACCEPT_WITH_FOLLOWUPS", "REQUEST_CHANGES", "REJECT"]
     },
     "risk_level": {
       "type": "string",
@@ -14,6 +14,10 @@
     "summary": {
       "type": "string",
       "description": "Concise 1-3 sentence executive summary of the PR quality and risk."
+    },
+    "reject_reason": {
+      "type": "string",
+      "description": "Required when verdict is REJECT (e.g., wrong direction, violates QUALITY_BAR.md, SPLIT_REQUIRED, duplicates existing functionality, unrequested rewrite)."
     },
     "blocking_issues": {
       "type": "array",
@@ -34,10 +38,27 @@
         "required": ["severity", "file", "line", "title", "evidence", "suggested_fix"]
       }
     },
+    "follow_up_issues": {
+      "type": "array",
+      "description": "Concrete non-blocking follow-up issues to file after merge (used with ACCEPT_WITH_FOLLOWUPS).",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "title": { "type": "string" },
+          "body": { "type": "string" },
+          "severity": {
+            "type": "string",
+            "enum": ["LOW", "MEDIUM"]
+          }
+        },
+        "required": ["title", "body", "severity"]
+      }
+    },
     "non_blocking_notes": {
       "type": "array",
       "items": { "type": "string" }
     }
   },
-  "required": ["verdict", "risk_level", "summary", "blocking_issues", "non_blocking_notes"]
+  "required": ["verdict", "risk_level", "summary", "blocking_issues", "follow_up_issues", "non_blocking_notes"]
 }

@@ -20,7 +20,9 @@ WORKFLOW_LABELS: list[tuple[str, str, str]] = [
     ("stage:changes-requested", "e99695", "Fixes requested by CI, review, or QA"),
     ("stage:needs-qa", "5319e7", "Awaiting independent QA verification"),
     ("stage:ready-to-merge", "0e8a16", "All gates passed; queued for squash merge"),
+    ("stage:rejected", "b60205", "PR rejected by quality gates"),
     ("stage:blocked", "b60205", "Automated pipeline halted; requires inspection"),
+    ("backlog", "cfd3d7", "Follow-up task filed for accepted PR"),
 ]
 
 
@@ -190,6 +192,12 @@ class GitHubClient:
 
     def comment_pr(self, repo: str, number: int, body: str) -> None:
         self._run(["pr", "comment", str(number), "--repo", repo, "--body", body])
+
+    def close_pr(self, repo: str, number: int, *, comment: str | None = None) -> None:
+        args = ["pr", "close", str(number), "--repo", repo]
+        if comment:
+            args.extend(["--comment", comment])
+        self._run(args)
 
     def edit_issue_labels(
         self, repo: str, number: int, *, add: list[str] | None = None, remove: list[str] | None = None

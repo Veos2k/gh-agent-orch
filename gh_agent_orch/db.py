@@ -44,6 +44,8 @@ CREATE TABLE IF NOT EXISTS prs (
     adv_json TEXT,
     qa_status TEXT,
     qa_json TEXT,
+    visual_status TEXT,
+    visual_json TEXT,
     merge_status TEXT,
     state TEXT NOT NULL DEFAULT 'open',
     last_error TEXT,
@@ -81,7 +83,14 @@ class StateDB:
             self._conn.execute("PRAGMA journal_mode=WAL;")
             self._conn.execute("PRAGMA synchronous=NORMAL;")
             self._conn.executescript(SCHEMA_SQL)
+            self._migrate()
             self._conn.commit()
+
+    def _migrate(self) -> None:
+        cols = {str(r["name"]) for r in self._conn.execute("PRAGMA table_info(prs)").fetchall()}
+        for col, col_type in (("visual_status", "TEXT"), ("visual_json", "TEXT")):
+            if col not in cols:
+                self._conn.execute(f"ALTER TABLE prs ADD COLUMN {col} {col_type}")
 
     def close(self) -> None:
         with self._lock:
@@ -199,6 +208,8 @@ class StateDB:
                         adv_json = NULL,
                         qa_status = NULL,
                         qa_json = NULL,
+                        visual_status = NULL,
+                        visual_json = NULL,
                         merge_status = NULL,
                         state = 'open',
                         last_error = NULL,
@@ -241,6 +252,8 @@ class StateDB:
             "adv_json",
             "qa_status",
             "qa_json",
+            "visual_status",
+            "visual_json",
             "merge_status",
             "state",
             "last_error",
@@ -333,7 +346,7 @@ class StateDB:
                 for r in self._conn.execute(
                     """
                     SELECT repo, number, head_sha, branch, issue_number, fix_round,
-                           ci_status, review_status, adv_status, qa_status, merge_status,
+                           ci_status, review_status, adv_status, qa_status, visual_status, merge_status,
                            state, last_error, updated_at
                     FROM prs ORDER BY updated_at DESC LIMIT 20
                     """
